@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "870861878284",
+    "project_id": "ecotrayecto",
+    "storage_bucket": "ecotrayecto.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:870861878284:android:f9559ca09a0c54058d2a29",
+        "android_client_info": {
+          "package_name": "com.android.proyecto"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDl-FKHyxNVFiquwtvKjXZXeg3Z9SW-KaA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

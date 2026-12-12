@@ -20,6 +20,15 @@ interface UsuarioDao {
     @Query("SELECT * FROM usuarios WHERE userId = :userId LIMIT 1")
     suspend fun obtenerUsuarioPorUserId(userId: String): UsuarioEntity?
 
+    @Query("SELECT * FROM usuarios WHERE userId = :userId LIMIT 1")
+    fun obtenerUsuarioFlowPorUserId(userId: String): kotlinx.coroutines.flow.Flow<UsuarioEntity?>
+
     @Query("SELECT EXISTS(SELECT 1 FROM usuarios WHERE LOWER(email) = LOWER(:email))")
     suspend fun existeUsuario(email: String): Boolean
+
+    @Query("DELETE FROM usuarios WHERE userId = :userId")
+    suspend fun eliminarUsuarioPorUserId(userId: String)
+
+    @Query("UPDATE usuarios SET nombreUsuario = :nuevoNombre WHERE userId = :userId")
+    suspend fun actualizarNombreUsuario(userId: String, nuevoNombre: String)
 }

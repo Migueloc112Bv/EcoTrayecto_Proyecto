@@ -33,8 +33,23 @@ class FakeUsuarioDao : UsuarioDao {
         return usuarios.values.find { it.userId == userId }
     }
 
+    override fun obtenerUsuarioFlowPorUserId(userId: String): kotlinx.coroutines.flow.Flow<UsuarioEntity?> {
+        return kotlinx.coroutines.flow.flowOf(usuarios.values.find { it.userId == userId })
+    }
+
     override suspend fun existeUsuario(email: String): Boolean {
         return usuarios.containsKey(email.lowercase())
+    }
+
+    override suspend fun eliminarUsuarioPorUserId(userId: String) {
+        usuarios.values.removeIf { it.userId == userId }
+    }
+
+    override suspend fun actualizarNombreUsuario(userId: String, nuevoNombre: String) {
+        val user = usuarios.values.find { it.userId == userId }
+        if (user != null) {
+            usuarios[user.email.lowercase()] = user.copy(nombreUsuario = nuevoNombre)
+        }
     }
 }
 
@@ -124,7 +139,7 @@ class AuthRepositoryTest {
         val resLogin = authRepository.login("noregistrado@ejemplo.com", "Password123!")
         assertTrue(resLogin is AuthResult.Error)
         val error = (resLogin as AuthResult.Error).exception
-        assertTrue(error.message!!.contains("El correo o nombre de usuario no está registrado"))
+        assertTrue(error.message!!.contains("incorrectos"))
     }
 
     @Test
@@ -151,6 +166,21 @@ class AuthRepositoryTest {
         val resLogin = authRepository.login(email, passIncorrecta)
         assertTrue(resLogin is AuthResult.Error)
         val error = (resLogin as AuthResult.Error).exception
-        assertTrue(error.message!!.contains("Contraseña incorrecta"))
+        assertTrue(error.message!!.contains("incorrectos"))
+    }
+
+    @Test
+    fun testActualizarNombreUsuarioExitoso() = runBlocking {
+        val email = "nombre@ejemplo.com"
+        val pass = "Password123!"
+        authRepository.registro("NombreViejo", email, pass, "Planty")
+        authRepository.login(email, pass)
+
+        val resActualizar = authRepository.actualizarNombreUsuario("NombreNuevo")
+        assertTrue(resActualizar is AuthResult.Success)
+
+        val usuarioActualizado = fakeDao.obtenerUsuarioPorEmail(email)
+        assertNotNull(usuarioActualizado)
+        assertEquals("NombreNuevo", usuarioActualizado!!.nombreUsuario)
     }
 }

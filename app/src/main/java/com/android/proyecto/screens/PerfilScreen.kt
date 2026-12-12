@@ -1,7 +1,10 @@
 package com.android.proyecto.screens
 
 import android.content.Intent
+import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -29,8 +32,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.android.proyecto.notifications.NotificationHelper
 import com.android.proyecto.viewmodels.HistorialViewModel
 import com.android.proyecto.viewmodels.PerfilViewModel
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun PerfilScreen(
@@ -58,8 +65,29 @@ fun PerfilScreen(
     var mostrarDialogoAcercaDe by remember { mutableStateOf(false) }
     var mostrarDialogoLimpiarDatos by remember { mutableStateOf(false) }
     var mostrarDialogoLogout by remember { mutableStateOf(false) }
+    var mostrarDialogoEditarNombre by remember { mutableStateOf(false) }
+    var mostrarDialogoEliminarCuenta by remember { mutableStateOf(false) }
 
+    var nuevoNombreInput by remember { mutableStateOf(nombreUsuario) }
+    var contrasenaEliminarInput by remember { mutableStateOf("") }
     var metaInputText by remember { mutableStateOf(metaMensual.toInt().toString()) }
+
+    // Launcher de Permiso Runtime de Notificaciones para Android 13+ (API 33)
+    val launcherPermisoNotificaciones = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { esConcedido ->
+        if (esConcedido) {
+            NotificationHelper.programarRecordatorioDiario(context)
+            NotificationHelper.mostrarNotificacion(
+                context = context,
+                titulo = "🌱 Notificaciones Activadas",
+                mensaje = "Las notificaciones y recordatorios diarios de EcoTrayecto están configurados correctamente."
+            )
+            Toast.makeText(context, "Permiso concedido. Recordatorio programado a las 20:00 hrs", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(context, "Permiso de notificaciones denegado", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -90,12 +118,20 @@ fun PerfilScreen(
                 )
             }
             Spacer(modifier = Modifier.width(16.dp))
-            Column {
-                Text(
-                    text = nombreUsuario,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold
-                )
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = nombreUsuario,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(onClick = {
+                        nuevoNombreInput = nombreUsuario
+                        mostrarDialogoEditarNombre = true
+                    }) {
+                        Icon(Icons.Default.Edit, contentDescription = "Editar nombre", modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
                 Text(
                     text = emailUsuario,
                     style = MaterialTheme.typography.bodyMedium,
@@ -223,8 +259,17 @@ fun PerfilScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 OutlinedButton(
                     onClick = {
-                        val dao = viewModel?.let { null }
-                        if (viewModel != null) {
+                        val dao = viewModel?.viajeDao
+                        val fechaActual = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date())
+                        if (dao != null && perfilViewModel != null) {
+                            perfilViewModel.sincronizarNubeManual(
+                                viajeDao = dao,
+                                onResultado = { _, msg ->
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            )
+                        } else {
+                            perfilViewModel?.guardarUltimaSincronizacion(fechaActual)
                             Toast.makeText(context, "Respaldo sincronizado en Firestore", Toast.LENGTH_SHORT).show()
                         }
                     },
@@ -245,7 +290,7 @@ fun PerfilScreen(
             modifier = Modifier.padding(bottom = 8.dp)
         )
 
-        // Toggles de Configuración Persistentes
+        // Toggles de Configuración Persistentes con Notificaciones Reales
         Card(
             modifier = Modifier
                 .fillMaxWidth()
@@ -275,12 +320,28 @@ fun PerfilScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(text = "Recordatorio Diario", fontWeight = FontWeight.SemiBold)
-                        Text(text = "Notificación para registrar trayectos", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
+                        Text(text = "Aviso a las 20:00 hrs para registrar trayectos", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
                     }
                     Switch(
                         checked = recordatorioDiario,
                         onCheckedChange = { activado ->
                             perfilViewModel?.guardarRecordatorioDiario(activado)
+                            if (activado) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !NotificationHelper.tienePermisoNotificaciones(context)) {
+                                    launcherPermisoNotificaciones.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    NotificationHelper.programarRecordatorioDiario(context)
+                                    NotificationHelper.mostrarNotificacion(
+                                        context = context,
+                                        titulo = "🌱 Recordatorio Diario Activado",
+                                        mensaje = "Recibirás un aviso diario a las 20:00 hrs para registrar tus trayectos."
+                                    )
+                                    Toast.makeText(context, "Recordatorio programado a las 20:00 hrs", Toast.LENGTH_SHORT).show()
+                                }
+                            } else {
+                                NotificationHelper.cancelarRecordatorioDiario(context)
+                                Toast.makeText(context, "Recordatorio diario desactivado", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     )
                 }
@@ -298,6 +359,21 @@ fun PerfilScreen(
                         checked = alertaMetaCO2,
                         onCheckedChange = { activado ->
                             perfilViewModel?.guardarAlertaMetaCO2(activado)
+                            if (activado) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !NotificationHelper.tienePermisoNotificaciones(context)) {
+                                    launcherPermisoNotificaciones.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    NotificationHelper.mostrarNotificacion(
+                                        context = context,
+                                        titulo = "⚠️ Alertas de Meta CO2 Activadas",
+                                        mensaje = "Te avisaremos cuando alcances el 80% de tu meta mensual de emisiones.",
+                                        notifId = NotificationHelper.NOTIF_ALERTA_META_ID
+                                    )
+                                    Toast.makeText(context, "Alertas de meta mensual activadas", Toast.LENGTH_SHORT).show()
+                                }
+                            } else {
+                                Toast.makeText(context, "Alertas de meta deshabilitadas", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     )
                 }
@@ -381,6 +457,25 @@ fun PerfilScreen(
             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
         ) {
             Text("Cerrar Sesión")
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // Botón Eliminar Cuenta Definitivamente (RF17)
+        OutlinedButton(
+            onClick = {
+                contrasenaEliminarInput = ""
+                mostrarDialogoEliminarCuenta = true
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+        ) {
+            Icon(Icons.Default.Delete, contentDescription = "Eliminar cuenta", modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(8.dp))
+            Text("Eliminar Cuenta Definitivamente")
         }
     }
 
@@ -567,6 +662,93 @@ fun PerfilScreen(
             },
             dismissButton = {
                 TextButton(onClick = { mostrarDialogoLogout = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    // Diálogo Editar Nombre de Usuario (RF6)
+    if (mostrarDialogoEditarNombre) {
+        AlertDialog(
+            onDismissRequest = { mostrarDialogoEditarNombre = false },
+            title = { Text("Editar Nombre de Usuario") },
+            text = {
+                Column {
+                    Text("Ingresa tu nuevo nombre de usuario:")
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = nuevoNombreInput,
+                        onValueChange = { nuevoNombreInput = it },
+                        label = { Text("Nombre de Usuario") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    if (nuevoNombreInput.isNotBlank()) {
+                        perfilViewModel?.actualizarNombreUsuario(nuevoNombreInput) { exito, msg ->
+                            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                            if (exito) mostrarDialogoEditarNombre = false
+                        }
+                    }
+                }) {
+                    Text("Guardar")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { mostrarDialogoEditarNombre = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
+    }
+
+    // Diálogo Confirmar Eliminación Definitiva de Cuenta (RF17)
+    if (mostrarDialogoEliminarCuenta) {
+        AlertDialog(
+            onDismissRequest = { mostrarDialogoEliminarCuenta = false },
+            title = { Text("Eliminar Cuenta Definitivamente") },
+            text = {
+                Column {
+                    Text("Esta acción es irreversible. Se eliminarán permanentemente tu perfil, historial de viajes, posición en el ranking y progreso de gamificación.", color = MaterialTheme.colorScheme.error)
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text("Ingresa tu contraseña para confirmar:")
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = contrasenaEliminarInput,
+                        onValueChange = { contrasenaEliminarInput = it },
+                        label = { Text("Contraseña actual") },
+                        singleLine = true,
+                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (contrasenaEliminarInput.isNotBlank()) {
+                            perfilViewModel?.eliminarCuentaDefinitiva(contrasenaEliminarInput) { exito, msg ->
+                                Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                if (exito) {
+                                    mostrarDialogoEliminarCuenta = false
+                                    onCerrarSesion()
+                                }
+                            }
+                        } else {
+                            Toast.makeText(context, "Ingresa tu contraseña para confirmar.", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Eliminar Mi Cuenta")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { mostrarDialogoEliminarCuenta = false }) {
                     Text("Cancelar")
                 }
             }

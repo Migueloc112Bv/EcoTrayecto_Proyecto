@@ -31,7 +31,10 @@ class AppViewModelFactory(
             return GamificacionViewModel(gamificacionDao, authRepository) as T
         }
         if (modelClass.isAssignableFrom(PerfilViewModel::class.java)) {
-            return PerfilViewModel(context) as T
+            return PerfilViewModel(context, authRepository) as T
+        }
+        if (modelClass.isAssignableFrom(RankingViewModel::class.java)) {
+            return RankingViewModel(gamificacionDao, authRepository) as T
         }
         throw IllegalArgumentException("Clase ViewModel desconocida")
     }

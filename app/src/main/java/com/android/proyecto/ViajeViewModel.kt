@@ -3,6 +3,7 @@ package com.android.proyecto
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.android.proyecto.dblocal.GamificacionDao
+import com.android.proyecto.dblocal.UsuarioGamificacionEntity
 import com.android.proyecto.dblocal.ViajeDao
 import com.android.proyecto.dblocal.ViajeEntity
 import com.android.proyecto.models.Coordenada
@@ -11,8 +12,9 @@ import com.android.proyecto.models.RutaOpcion
 import com.android.proyecto.repository.AuthRepository
 import com.android.proyecto.repository.FirebaseSyncRepository
 import com.android.proyecto.repository.MapRoutesRepository
-import com.android.proyecto.viewmodels.GamificacionViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class RangoVelocidad(val minKmH: Double, val maxKmH: Double, val descripcion: String)
 
@@ -25,11 +27,9 @@ class ViajeViewModel(
 ) : ViewModel() {
 
     // Diccionario con los factores de emisión promedio (kg CO2 / km por pasajero)
-    // Estos valores pueden ajustarse según la normativa local o fuentes científicas (ej. IPCC).
     val factoresEmision = mapOf(
         "Auto" to 0.192,
-        "Autobús" to 0.068,
-        "Metro" to 0.028,
+        "Transporte Público" to 0.048,
         "Bici" to 0.0,
         "A pie" to 0.0
     )
@@ -38,8 +38,7 @@ class ViajeViewModel(
     val rangosVelocidad = mapOf(
         "A pie" to RangoVelocidad(1.0, 15.0, "1 a 15 km/h"),
         "Bici" to RangoVelocidad(5.0, 45.0, "5 a 45 km/h"),
-        "Metro" to RangoVelocidad(10.0, 120.0, "10 a 120 km/h"),
-        "Autobús" to RangoVelocidad(5.0, 90.0, "5 a 90 km/h"),
+        "Transporte Público" to RangoVelocidad(5.0, 100.0, "5 a 100 km/h"),
         "Auto" to RangoVelocidad(5.0, 160.0, "5 a 160 km/h")
     )
 
@@ -81,22 +80,22 @@ class ViajeViewModel(
     }
 
     /**
-     * Consulta las sugerencias de lugares específicos para Autocomplete / Geocoding API
+     * Consulta las sugerencias de lugares específicos para Autocomplete / Geocoding API de forma asíncrona
      */
-    fun buscarSugerenciasLugares(consulta: String): List<LugarSugerencia> {
-        return mapRoutesRepository.buscarSugerenciasLugares(consulta)
+    suspend fun buscarSugerenciasLugares(consulta: String): List<LugarSugerencia> = withContext(Dispatchers.IO) {
+        mapRoutesRepository.buscarSugerenciasLugares(consulta)
     }
 
     /**
-     * Calcula las opciones de ruta alternativas desde el Mapa e inyecta la huella de CO2 calculada
+     * Calcula las opciones de ruta alternativas desde el Mapa e inyecta la huella de CO2 calculada de forma asíncrona
      */
-    fun calcularRutasDesdeMapa(
+    suspend fun calcularRutasDesdeMapa(
         origenTexto: String,
         destinoTexto: String,
         origenCoord: Coordenada? = null,
         destinoCoord: Coordenada? = null
-    ): List<RutaOpcion> {
-        if (origenTexto.isBlank() || destinoTexto.isBlank()) return emptyList()
+    ): List<RutaOpcion> = withContext(Dispatchers.IO) {
+        if (origenTexto.isBlank() || destinoTexto.isBlank()) return@withContext emptyList()
 
         val opcionesBasicas = mapRoutesRepository.calcularRutasOpciones(
             origenTexto = origenTexto,
@@ -104,7 +103,7 @@ class ViajeViewModel(
             origenCoordInput = origenCoord,
             destinoCoordInput = destinoCoord
         )
-        return opcionesBasicas.map { opcion ->
+        opcionesBasicas.map { opcion ->
             val emisiones = calcularEmisiones(opcion.medioTransporte, opcion.distanciaKm)
             opcion.copy(emisionesCO2Kg = emisiones)
         }
@@ -166,19 +165,122 @@ class ViajeViewModel(
         )
 
         // Ejecutar en una corrutina para no bloquear la UI
-        viewModelScope.launch {
+        viewModelScope.launch(Dispatchers.IO) {
             try {
+                // Verificar límite diario de 15 trayectos (RF8)
+                val cal = java.util.Calendar.getInstance().apply {
+                    set(java.util.Calendar.HOUR_OF_DAY, 0)
+                    set(java.util.Calendar.MINUTE, 0)
+                    set(java.util.Calendar.SECOND, 0)
+                    set(java.util.Calendar.MILLISECOND, 0)
+                }
+                val viajesHoy = viajeDao.contarViajesDelDia(userId, cal.timeInMillis)
+                if (viajesHoy >= 15) {
+                    withContext(Dispatchers.Main) {
+                        onError("Has alcanzado el límite máximo de 15 trayectos registrados por día.")
+                    }
+                    return@launch
+                }
+
                 viajeDao.insertarViaje(nuevoViaje)
                 firebaseSyncRepository.subirViaje(nuevoViaje)
 
                 if (gamificacionDao != null) {
-                    val gamificacionViewModel = GamificacionViewModel(gamificacionDao, authRepository)
-                    gamificacionViewModel.evaluarViajeRegistrado(nuevoViaje)
+                    actualizarGamificacionTrasViaje(nuevoViaje, userId)
                 }
-                onSuccess() // Llamar al callback para cerrar la pantalla o mostrar éxito
+                withContext(Dispatchers.Main) {
+                    onSuccess()
+                }
             } catch (e: Exception) {
-                onError("Error al guardar el viaje: ${e.message}")
+                withContext(Dispatchers.Main) {
+                    onError("Error al guardar el viaje: ${e.message}")
+                }
             }
         }
     }
+
+    private suspend fun actualizarGamificacionTrasViaje(viaje: ViajeEntity, userId: String) {
+        val gDao = gamificacionDao ?: return
+        val estadoActual = gDao.obtenerEstadoGamificacionDirecto(userId) ?: UsuarioGamificacionEntity(userId = userId)
+
+        var puntosGanados = 0
+        var incrementoEscala = 0.0f
+        var nuevosRetosCompletados = 0
+
+        when (viaje.medioTransporte) {
+            "Bici", "A pie" -> puntosGanados += (viaje.distanciaKm * 10).toInt()
+            "Transporte Público", "Metro", "Autobús" -> puntosGanados += (viaje.distanciaKm * 5).toInt()
+            "Auto" -> if (viaje.distanciaKm > 15) puntosGanados -= 10
+        }
+
+        val retosActivos = gDao.obtenerRetosActivosDirecto(userId)
+        retosActivos.forEach { reto ->
+            if (reto.tipoMedio == viaje.medioTransporte || (reto.tipoMedio == "Transporte Público" && (viaje.medioTransporte == "Metro" || viaje.medioTransporte == "Autobús")) || reto.tipoMedio == "Cualquiera") {
+                val nuevoProgreso = reto.progresoActual + viaje.distanciaKm
+                val completado = nuevoProgreso >= reto.meta
+
+                val retoActualizado = reto.copy(
+                    progresoActual = nuevoProgreso,
+                    estado = if (completado) "COMPLETADO" else "ACTIVO"
+                )
+                gDao.actualizarReto(retoActualizado)
+
+                if (completado && reto.estado == "ACTIVO") {
+                    puntosGanados += reto.puntosRecompensa
+                    incrementoEscala += 0.08f
+                    nuevosRetosCompletados++
+                }
+            }
+        }
+
+        var nuevasInsigniasCount = 0
+        val insigniasDirecto = gDao.obtenerInsigniasDirecto(userId)
+        insigniasDirecto.forEach { insignia ->
+            if (!insignia.desbloqueada) {
+                val cumplir = when (insignia.criterioTipo) {
+                    "PRIMER_VIAJE" -> true
+                    "CERO_EMISIONES" -> (viaje.medioTransporte == "Bici" || viaje.medioTransporte == "A pie") && viaje.distanciaKm >= insignia.criterioValor
+                    "KM_TRANSPORTE_PUBLICO", "KM_METRO_BUS" -> (viaje.medioTransporte == "Transporte Público" || viaje.medioTransporte == "Metro" || viaje.medioTransporte == "Autobús") && viaje.distanciaKm >= insignia.criterioValor
+                    "KM_BICI" -> viaje.medioTransporte == "Bici" && viaje.distanciaKm >= insignia.criterioValor
+                    "XP_TOTAL" -> (estadoActual.puntosXP + puntosGanados) >= insignia.criterioValor
+                    else -> false
+                }
+
+                if (cumplir) {
+                    val insigniaDesbloqueada = insignia.copy(desbloqueada = true, fechaDesbloqueo = System.currentTimeMillis())
+                    gDao.actualizarInsignia(insigniaDesbloqueada)
+                    puntosGanados += insignia.puntosOtorgados
+                    incrementoEscala += 0.12f
+                    nuevasInsigniasCount++
+                }
+            }
+        }
+
+        val nuevosPuntos = (estadoActual.puntosXP + puntosGanados).coerceAtLeast(0)
+        val nuevaEscala = (estadoActual.tamanoPlantaEscala + incrementoEscala).coerceIn(0.5f, 2.0f)
+        val nuevoNivel = when {
+            nuevosPuntos < 150 -> 1
+            nuevosPuntos < 400 -> 2
+            nuevosPuntos < 800 -> 3
+            nuevosPuntos < 1500 -> 4
+            else -> 5
+        }
+
+        val estadoFinal = estadoActual.copy(
+            puntosXP = nuevosPuntos,
+            nivel = nuevoNivel,
+            tamanoPlantaEscala = nuevaEscala,
+            saludPlanta = 100,
+            ultimaConexion = System.currentTimeMillis(),
+            retosCompletados = estadoActual.retosCompletados + nuevosRetosCompletados,
+            insigniasDesbloqueadas = estadoActual.insigniasDesbloqueadas + nuevasInsigniasCount
+        )
+
+        gDao.guardarEstadoGamificacion(estadoFinal)
+
+        val r = gDao.obtenerRetosDirecto(userId)
+        val i = gDao.obtenerInsigniasDirecto(userId)
+        firebaseSyncRepository.sincronizarGamificacion(estadoFinal, r, i)
+    }
 }
+

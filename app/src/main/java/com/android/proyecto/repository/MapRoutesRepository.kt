@@ -4,6 +4,8 @@ import android.content.Context
 import com.android.proyecto.models.Coordenada
 import com.android.proyecto.models.LugarSugerencia
 import com.android.proyecto.models.RutaOpcion
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
@@ -15,10 +17,17 @@ class MapRoutesRepository(
 ) {
 
     /**
-     * Consulta el autocompletado de Google Maps Places / Geocoder para el texto ingresado
+     * Consulta el autocompletado de Google Maps Places / Geocoder para el texto ingresado de forma asíncrona
      */
-    fun buscarSugerenciasLugares(consulta: String): List<LugarSugerencia> {
+    suspend fun buscarSugerenciasLugares(consulta: String): List<LugarSugerencia> {
         return placesAutocompleteRepository.buscarSugerencias(consulta)
+    }
+
+    /**
+     * Versión síncrona de consulta de sugerencias para retrocompatibilidad y pruebas
+     */
+    fun buscarSugerenciasLugaresSync(consulta: String): List<LugarSugerencia> {
+        return placesAutocompleteRepository.buscarSugerenciasSync(consulta)
     }
 
     /**
@@ -36,14 +45,20 @@ class MapRoutesRepository(
     }
 
     /**
-     * Convierte una dirección o texto de ubicación a coordenadas estimadas y coherentes
+     * Convierte una dirección o texto de ubicación a coordenadas estimadas y coherentes de forma asíncrona
      */
-    fun geocodificarDireccion(nombreLugar: String): Coordenada {
+    suspend fun geocodificarDireccion(nombreLugar: String): Coordenada = withContext(Dispatchers.IO) {
         val sugerencias = placesAutocompleteRepository.buscarSugerencias(nombreLugar)
         if (sugerencias.isNotEmpty()) {
-            return sugerencias.first().coordenada
+            return@withContext sugerencias.first().coordenada
         }
+        return@withContext geocodificarDireccionSync(nombreLugar)
+    }
 
+    /**
+     * Geocodificación síncrona determinista para respaldo
+     */
+    fun geocodificarDireccionSync(nombreLugar: String): Coordenada {
         val clean = nombreLugar.trim().lowercase()
         when {
             clean.contains("reforma") -> return Coordenada(19.4270, -99.1677)
@@ -51,9 +66,16 @@ class MapRoutesRepository(
             clean.contains("chapultepec") -> return Coordenada(19.4204, -99.1819)
             clean.contains("coyoacan") -> return Coordenada(19.3497, -99.1623)
             clean.contains("polanco") -> return Coordenada(19.4337, -99.1906)
+            clean.contains("insurgentes") -> return Coordenada(19.3754, -99.1782)
+            clean.contains("aeropuerto") || clean.contains("aicm") -> return Coordenada(19.4361, -99.0719)
             clean.contains("zapopan") || clean.contains("metropolitano") -> return Coordenada(20.6705, -103.4332)
             clean.contains("guadalajara") -> return Coordenada(20.6767, -103.3475)
             clean.contains("monterrey") || clean.contains("fundidora") -> return Coordenada(25.6787, -100.2842)
+            clean.contains("queretaro") -> return Coordenada(20.5888, -100.3899)
+            clean.contains("puebla") -> return Coordenada(19.0414, -98.2063)
+            clean.contains("merida") -> return Coordenada(20.9674, -89.6237)
+            clean.contains("cancun") -> return Coordenada(21.1378, -86.7466)
+            clean.contains("tijuana") -> return Coordenada(32.5340, -117.0382)
         }
 
         val hash = Math.abs(clean.hashCode())
@@ -64,54 +86,100 @@ class MapRoutesRepository(
     }
 
     /**
-     * Genera las opciones de ruta para cada medio de transporte entre un origen y un destino
+     * Genera las opciones de ruta adaptadas a cada vehículo entre origen y destino (Versión asíncrona)
      */
-    fun calcularRutasOpciones(
+    suspend fun calcularRutasOpciones(
+        origenTexto: String,
+        destinoTexto: String,
+        origenCoordInput: Coordenada? = null,
+        destinoCoordInput: Coordenada? = null
+    ): List<RutaOpcion> = withContext(Dispatchers.IO) {
+        val coordOrigen = origenCoordInput ?: geocodificarDireccion(origenTexto)
+        val coordDestino = destinoCoordInput ?: geocodificarDireccion(destinoTexto)
+
+        calcularRutasOpcionesConCoordenadas(origenTexto, destinoTexto, coordOrigen, coordDestino)
+    }
+
+    /**
+     * Genera las opciones de ruta síncronas para retrocompatibilidad
+     */
+    fun calcularRutasOpcionesSync(
         origenTexto: String,
         destinoTexto: String,
         origenCoordInput: Coordenada? = null,
         destinoCoordInput: Coordenada? = null
     ): List<RutaOpcion> {
-        val coordOrigen = origenCoordInput ?: geocodificarDireccion(origenTexto)
-        var coordDestino = destinoCoordInput ?: geocodificarDireccion(destinoTexto)
+        val coordOrigen = origenCoordInput ?: geocodificarDireccionSync(origenTexto)
+        val coordDestino = destinoCoordInput ?: geocodificarDireccionSync(destinoTexto)
+        return calcularRutasOpcionesConCoordenadas(origenTexto, destinoTexto, coordOrigen, coordDestino)
+    }
 
-        // Si origen y destino resultaran demasiado cercanos por texto genérico, ajustar offset realista
+    /**
+     * Genera las opciones de ruta físicas y trayectorias polyline diferenciadas según el vehículo
+     */
+    private fun calcularRutasOpcionesConCoordenadas(
+        origenTexto: String,
+        destinoTexto: String,
+        coordOrigen: Coordenada,
+        coordDestinoInput: Coordenada
+    ): List<RutaOpcion> {
+        var coordDestino = coordDestinoInput
+
+        // Ajustar offset mínimo si las coordenadas fueran casi idénticas
         var distanciaDirecta = calcularDistanciaKm(coordOrigen, coordDestino)
-        if (distanciaDirecta < 0.5) {
+        if (distanciaDirecta < 0.3) {
             val hash = Math.abs(destinoTexto.trim().lowercase().hashCode())
-            val offsetLat = ((hash % 40) + 15) / 1000.0
-            val offsetLon = (((hash / 40) % 40) + 15) / 1000.0
+            val offsetLat = ((hash % 30) + 12) / 1000.0
+            val offsetLon = (((hash / 30) % 30) + 12) / 1000.0
             coordDestino = Coordenada(coordOrigen.latitud + offsetLat, coordOrigen.longitud + offsetLon)
             distanciaDirecta = calcularDistanciaKm(coordOrigen, coordDestino)
         }
 
+        // Vector de dirección de origen a destino
+        val dLat = coordDestino.latitud - coordOrigen.latitud
+        val dLon = coordDestino.longitud - coordOrigen.longitud
+        val vectorLen = sqrt(dLat * dLat + dLon * dLon).coerceAtLeast(0.0001)
+
+        // Vector normal perpendicular para curvaturas físicamente coherentes
+        val normalLat = -dLon / vectorLen
+        val normalLon = dLat / vectorLen
+
         val opcionesTransporte = listOf(
-            Triple("Auto", 1.30, 35.0),       // Factor red vial 1.30, vel prom 35 km/h
-            Triple("Autobús", 1.35, 20.0),    // Factor ruta autobús 1.35, vel prom 20 km/h
-            Triple("Metro", 1.15, 32.0),      // Factor metro 1.15, vel prom 32 km/h
-            Triple("Bici", 1.20, 18.0),       // Factor ciclovías 1.20, vel prom 18 km/h
-            Triple("A pie", 1.10, 5.0)        // Factor peatonal 1.10, vel prom 5 km/h
+            Triple("Auto", 1.30, 35.0),               // Factor vías principales 1.30, vel 35 km/h
+            Triple("Transporte Público", 1.25, 25.0), // Factor rutas de transporte 1.25, vel 25 km/h
+            Triple("Bici", 1.20, 18.0),               // Factor ciclovías 1.20, vel 18 km/h
+            Triple("A pie", 1.10, 5.0)                // Factor trayecto peatonal 1.10, vel 5 km/h
         )
 
         return opcionesTransporte.mapIndexed { index, (medio, factorDistancia, velKmH) ->
             val distRealKm = (distanciaDirecta * factorDistancia)
             val tiempoMinutos = ((distRealKm / velKmH) * 60.0).toInt().coerceAtLeast(1)
 
-            // Generar polílinea curva multicapa realista entre origen y destino
+            // Generar trayectoria polyline específica y diferenciada según el medio de transporte
             val polyline = mutableListOf<Coordenada>()
             polyline.add(coordOrigen)
-            val steps = 6
+            val steps = 8
+
+            // Magnitud del desvío curvo según el vehículo seleccionado
+            val amplitudDesvio = when (medio) {
+                "Auto" -> 0.0045 * (if (index % 2 == 0) 1 else -1)
+                "Transporte Público" -> -0.0035
+                "Bici" -> 0.0025
+                else -> 0.0010 // A pie: trayectoria directa por acera
+            }
+
             for (i in 1 until steps) {
                 val t = i.toDouble() / steps
-                val curveOffset = Math.sin(t * Math.PI) * 0.003 * (index + 1)
-                val lat = coordOrigen.latitud + t * (coordDestino.latitud - coordOrigen.latitud) + curveOffset
-                val lon = coordOrigen.longitud + t * (coordDestino.longitud - coordOrigen.longitud) - curveOffset
+                // Curvatura sinusoidal suave a lo largo del trayecto
+                val curveScale = sin(t * Math.PI) * amplitudDesvio
+                val lat = coordOrigen.latitud + t * dLat + normalLat * curveScale
+                val lon = coordOrigen.longitud + t * dLon + normalLon * curveScale
                 polyline.add(Coordenada(lat, lon))
             }
             polyline.add(coordDestino)
 
             RutaOpcion(
-                id = "ruta_${index}_${medio.lowercase()}",
+                id = "ruta_${index}_${medio.lowercase().replace(" ", "_")}",
                 medioTransporte = medio,
                 distanciaKm = Math.round(distRealKm * 100.0) / 100.0,
                 tiempoMin = tiempoMinutos,
@@ -124,3 +192,4 @@ class MapRoutesRepository(
         }
     }
 }
+

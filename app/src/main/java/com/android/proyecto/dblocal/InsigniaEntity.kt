@@ -12,6 +12,6 @@ data class InsigniaEntity(
     val puntosOtorgados: Int = 100,
     val desbloqueada: Boolean = false,
     val fechaDesbloqueo: Long? = null,
-    val criterioTipo: String = "SISTEMA", // Configurable por panel Admin ("PRIMER_VIAJE", "KM_BICI", "KM_METRO_BUS", "CERO_EMISIONES", "XP_TOTAL")
+    val criterioTipo: String = "SISTEMA", // Configurable por panel Admin ("PRIMER_VIAJE", "KM_BICI", "KM_TRANSPORTE_PUBLICO", "CERO_EMISIONES", "XP_TOTAL")
     val criterioValor: Double = 1.0 // Meta requerida configurada dinámicamente
 )

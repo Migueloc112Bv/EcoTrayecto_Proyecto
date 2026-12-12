@@ -21,7 +21,8 @@ sealed class AuthResult<out T> {
 class AuthRepository(
     private val usuarioDao: UsuarioDao? = null,
     private val gamificacionDao: GamificacionDao? = null,
-    private val auth: FirebaseAuth? = try { FirebaseAuth.getInstance() } catch (_: Exception) { null }
+    private val auth: FirebaseAuth? = try { FirebaseAuth.getInstance() } catch (_: Exception) { null },
+    private val firebaseSyncRepository: FirebaseSyncRepository = FirebaseSyncRepository()
 ) {
 
     private var mockUserId: String? = null
@@ -77,7 +78,15 @@ class AuthRepository(
     }
 
     /**
-     * Inicia sesión verificando que el correo o nombre de usuario esté registrado y validando la contraseña
+     * Obtiene un flujo reactivo del perfil de usuario actual almacenado en la BD
+     */
+    fun obtenerUsuarioActualFlow(): kotlinx.coroutines.flow.Flow<UsuarioEntity?> {
+        val uid = currentUserId ?: return kotlinx.coroutines.flow.flowOf(null)
+        return usuarioDao?.obtenerUsuarioFlowPorUserId(uid) ?: kotlinx.coroutines.flow.flowOf(null)
+    }
+
+    /**
+     * Inicia sesión verificando credenciales en Firebase Cloud Auth y sincronizando el perfil localmente
      */
     suspend fun login(identificador: String, contrasena: String): AuthResult<String> {
         val cleanId = identificador.trim().lowercase()
@@ -91,38 +100,82 @@ class AuthRepository(
         }
 
         val passHash = hashPassword(contrasena)
+        val firebaseAuth = auth
 
-        // Verificación en la base de datos local (Room) por Correo o Nombre de Usuario
-        val usuarioEnBD = usuarioDao?.obtenerUsuarioPorEmailONombre(cleanId)
-        if (usuarioDao != null) {
-            if (usuarioEnBD == null) {
-                return AuthResult.Error(IllegalArgumentException("El correo o nombre de usuario no está registrado. Por favor crea una cuenta primero."))
+        // 1. Si Firebase Auth está activo, autenticar prioritariamente en la nube
+        if (firebaseAuth != null) {
+            val emailParaAuth = if (esEmailValido(cleanId)) {
+                cleanId
+            } else {
+                val localUser = usuarioDao?.obtenerUsuarioPorEmailONombre(cleanId)
+                localUser?.email ?: firebaseSyncRepository.obtenerEmailPorNombreUsuarioRemoto(cleanId) ?: cleanId
             }
-            if (usuarioEnBD.passwordHash != passHash) {
-                return AuthResult.Error(IllegalArgumentException("Contraseña incorrecta. Verifica tus datos."))
+
+            return try {
+                val result = firebaseAuth.signInWithEmailAndPassword(emailParaAuth, contrasena).await()
+                val userId = result.user?.uid ?: "firebase_user"
+                mockUserId = userId
+
+                // Sincronizar el perfil del usuario localmente en Room si es un nuevo dispositivo, y asegurar copia en Firestore
+                if (usuarioDao != null) {
+                    val localUser = usuarioDao.obtenerUsuarioPorUserId(userId)
+                    if (localUser == null) {
+                        val perfilRemoto = firebaseSyncRepository.obtenerPerfilRemoto(userId)
+                        val nuevoUsuarioLocal = UsuarioEntity(
+                            email = result.user?.email ?: emailParaAuth,
+                            nombreUsuario = perfilRemoto?.nombreUsuario ?: result.user?.displayName ?: emailParaAuth.substringBefore("@"),
+                            passwordHash = passHash,
+                            userId = userId,
+                            fechaRegistro = perfilRemoto?.fechaRegistro ?: System.currentTimeMillis()
+                        )
+                        usuarioDao.insertarUsuario(nuevoUsuarioLocal)
+                        firebaseSyncRepository.sincronizarPerfil(nuevoUsuarioLocal)
+                    } else {
+                        firebaseSyncRepository.sincronizarPerfil(localUser)
+                    }
+                }
+
+                // Garantizar la inicialización del estado de gamificación local en Room y sincronización en Firestore
+                if (gamificacionDao != null) {
+                    var estadoGam = gamificacionDao.obtenerEstadoGamificacionDirecto(userId)
+                    if (estadoGam == null) {
+                        estadoGam = UsuarioGamificacionEntity(userId = userId)
+                        gamificacionDao.guardarEstadoGamificacion(estadoGam)
+                    }
+                    firebaseSyncRepository.sincronizarGamificacion(estadoGam, emptyList(), emptyList())
+                }
+
+                AuthResult.Success(userId)
+            } catch (e: FirebaseAuthInvalidUserException) {
+                AuthResult.Error(IllegalArgumentException("Correo/usuario o contraseña incorrectos. Verifica tus datos."))
+            } catch (e: FirebaseAuthInvalidCredentialsException) {
+                AuthResult.Error(IllegalArgumentException("Correo/usuario o contraseña incorrectos. Verifica tus datos."))
+            } catch (e: Exception) {
+                // Si falla por problemas de red/sin conexión, intentar autenticar con Room local si ya existía el perfil
+                val usuarioEnBD = usuarioDao?.obtenerUsuarioPorEmailONombre(cleanId)
+                if (usuarioEnBD != null && usuarioEnBD.passwordHash == passHash) {
+                    mockUserId = usuarioEnBD.userId
+                    AuthResult.Success(usuarioEnBD.userId)
+                } else {
+                    AuthResult.Error(IllegalArgumentException("Correo/usuario o contraseña incorrectos. Verifica tus datos."))
+                }
             }
         }
 
-        val emailParaAuth = usuarioEnBD?.email ?: cleanId
-        val firebaseAuth = auth
-        if (firebaseAuth == null) {
-            val userId = usuarioEnBD?.userId ?: cleanId.hashCode().toString()
+        // 2. Si Firebase Auth no está disponible (ej. entorno de pruebas unitarias o desarrollo offline)
+        val usuarioEnBD = usuarioDao?.obtenerUsuarioPorEmailONombre(cleanId)
+        if (usuarioDao != null) {
+            if (usuarioEnBD == null || usuarioEnBD.passwordHash != passHash) {
+                return AuthResult.Error(IllegalArgumentException("Correo/usuario o contraseña incorrectos. Verifica tus datos."))
+            }
+            val userId = usuarioEnBD.userId
             mockUserId = userId
             return AuthResult.Success(userId)
         }
 
-        return try {
-            val result = firebaseAuth.signInWithEmailAndPassword(emailParaAuth, contrasena).await()
-            val userId = result.user?.uid ?: "firebase_user"
-            mockUserId = userId
-            AuthResult.Success(userId)
-        } catch (e: FirebaseAuthInvalidUserException) {
-            AuthResult.Error(IllegalArgumentException("El correo o nombre de usuario no está registrado. Por favor crea una cuenta primero."))
-        } catch (e: FirebaseAuthInvalidCredentialsException) {
-            AuthResult.Error(IllegalArgumentException("Contraseña incorrecta. Verifica tus datos."))
-        } catch (e: Exception) {
-            AuthResult.Error(e)
-        }
+        val userId = cleanId.hashCode().toString()
+        mockUserId = userId
+        return AuthResult.Success(userId)
     }
 
     /**
@@ -162,7 +215,7 @@ class AuthRepository(
 
         val petName = if (nombreMascota.isBlank()) "Planty" else nombreMascota.trim()
         val passHash = hashPassword(contrasena)
-        val generatedUserId = cleanEmail.hashCode().toString()
+        val generatedUserId = java.util.UUID.randomUUID().toString()
 
         val firebaseAuth = auth
         if (firebaseAuth == null) {
@@ -172,14 +225,15 @@ class AuthRepository(
                 passwordHash = passHash,
                 userId = generatedUserId
             )
+            val estadoGam = UsuarioGamificacionEntity(
+                userId = generatedUserId,
+                nombreMascota = petName
+            )
             try {
                 usuarioDao?.insertarUsuario(nuevoUsuario)
-                gamificacionDao?.guardarEstadoGamificacion(
-                    UsuarioGamificacionEntity(
-                        userId = generatedUserId,
-                        nombreMascota = petName
-                    )
-                )
+                gamificacionDao?.guardarEstadoGamificacion(estadoGam)
+                firebaseSyncRepository.sincronizarPerfil(nuevoUsuario)
+                firebaseSyncRepository.sincronizarGamificacion(estadoGam, emptyList(), emptyList())
             } catch (e: Exception) {
                 return AuthResult.Error(IllegalArgumentException("Error al registrar el usuario en la base de datos: ${e.message}"))
             }
@@ -197,13 +251,14 @@ class AuthRepository(
                 passwordHash = passHash,
                 userId = userId
             )
-            usuarioDao?.insertarUsuario(nuevoUsuario)
-            gamificacionDao?.guardarEstadoGamificacion(
-                UsuarioGamificacionEntity(
-                    userId = userId,
-                    nombreMascota = petName
-                )
+            val estadoGam = UsuarioGamificacionEntity(
+                userId = userId,
+                nombreMascota = petName
             )
+            usuarioDao?.insertarUsuario(nuevoUsuario)
+            gamificacionDao?.guardarEstadoGamificacion(estadoGam)
+            firebaseSyncRepository.sincronizarPerfil(nuevoUsuario)
+            firebaseSyncRepository.sincronizarGamificacion(estadoGam, emptyList(), emptyList())
 
             mockUserId = userId
             AuthResult.Success(userId)
@@ -219,5 +274,90 @@ class AuthRepository(
         try {
             auth?.signOut()
         } catch (_: Exception) {}
+    }
+
+    /**
+     * Envía un correo con el enlace para restablecer la contraseña mediante Firebase Auth (RF3)
+     */
+    suspend fun restablecerContrasena(email: String): AuthResult<Unit> {
+        val cleanEmail = email.trim().lowercase()
+        if (!esEmailValido(cleanEmail)) {
+            return AuthResult.Error(IllegalArgumentException("Ingresa un correo electrónico válido."))
+        }
+        val firebaseAuth = auth
+        if (firebaseAuth != null) {
+            return try {
+                firebaseAuth.sendPasswordResetEmail(cleanEmail).await()
+                AuthResult.Success(Unit)
+            } catch (e: Exception) {
+                AuthResult.Error(IllegalArgumentException("Error al enviar el correo de recuperación: ${e.message}"))
+            }
+        }
+        return AuthResult.Success(Unit)
+    }
+
+    /**
+     * Actualiza el nombre de usuario local y remotamente (RF6)
+     */
+    suspend fun actualizarNombreUsuario(nuevoNombre: String): AuthResult<Unit> {
+        val cleanNombre = nuevoNombre.trim()
+        if (cleanNombre.isBlank()) {
+            return AuthResult.Error(IllegalArgumentException("El nombre de usuario no puede estar vacío."))
+        }
+        val uid = currentUserId ?: return AuthResult.Error(IllegalArgumentException("No hay sesión activa."))
+        try {
+            usuarioDao?.actualizarNombreUsuario(uid, cleanNombre)
+
+            val firebaseAuth = auth
+            if (firebaseAuth != null && currentUser != null) {
+                try {
+                    val profileUpdates = com.google.firebase.auth.UserProfileChangeRequest.Builder()
+                        .setDisplayName(cleanNombre)
+                        .build()
+                    currentUser?.updateProfile(profileUpdates)?.await()
+                } catch (_: Exception) {}
+            }
+
+            val usuario = usuarioDao?.obtenerUsuarioPorUserId(uid)
+                ?: UsuarioEntity(userId = uid, email = currentUser?.email ?: "", nombreUsuario = cleanNombre, passwordHash = "")
+            firebaseSyncRepository.sincronizarPerfil(usuario)
+
+            return AuthResult.Success(Unit)
+        } catch (e: Exception) {
+            return AuthResult.Error(IllegalArgumentException("Error al actualizar el nombre de usuario: ${e.message}"))
+        }
+    }
+
+    /**
+     * Elimina definitivamente la cuenta del usuario autenticado de Firebase y de la BD local (RF17)
+     */
+    suspend fun eliminarCuentaDefinitiva(contrasena: String): AuthResult<Unit> {
+        val uid = currentUserId ?: return AuthResult.Error(IllegalArgumentException("No hay una sesión activa."))
+        val passHash = hashPassword(contrasena)
+
+        val firebaseAuth = auth
+        if (firebaseAuth != null && currentUser != null) {
+            try {
+                val email = currentUser?.email ?: ""
+                if (email.isNotBlank()) {
+                    firebaseAuth.signInWithEmailAndPassword(email, contrasena).await()
+                }
+                currentUser?.delete()?.await()
+            } catch (e: Exception) {
+                return AuthResult.Error(IllegalArgumentException("Contraseña incorrecta o error al eliminar cuenta: ${e.message}"))
+            }
+        } else {
+            val userLocal = usuarioDao?.obtenerUsuarioPorUserId(uid)
+            if (userLocal != null && userLocal.passwordHash != passHash) {
+                return AuthResult.Error(IllegalArgumentException("Contraseña incorrecta."))
+            }
+        }
+
+        try {
+            usuarioDao?.eliminarUsuarioPorUserId(uid)
+        } catch (_: Exception) {}
+
+        cerrarSesion()
+        return AuthResult.Success(Unit)
     }
 }

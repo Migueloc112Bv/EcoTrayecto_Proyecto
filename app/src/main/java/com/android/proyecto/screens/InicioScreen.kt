@@ -42,13 +42,13 @@ fun InicioScreen(
     val nombreUsuario by viewModel.usuarioNombre.collectAsState()
 
     // Equivalencia: 1 árbol absorbe aprox. 20 kg de CO2 al año
-    val arbolesEquivalentes = (emisionesTotales / 20.0).coerceAtLeast(0.0)
+    val arbolesEquivalentes = remember(emisionesTotales) { (emisionesTotales / 20.0).coerceAtLeast(0.0) }
 
-    // Cálculo para la gráfica de distribución por transporte
-    val kmAuto = historial.filter { it.medioTransporte == "Auto" }.sumOf { it.distanciaKm }
-    val kmPublico = historial.filter { it.medioTransporte == "Autobús" || it.medioTransporte == "Metro" }.sumOf { it.distanciaKm }
-    val kmVerde = historial.filter { it.medioTransporte == "Bici" || it.medioTransporte == "A pie" }.sumOf { it.distanciaKm }
-    val kmTotalMovilidad = (kmAuto + kmPublico + kmVerde).coerceAtLeast(0.001)
+    // Cálculo optimizado con remember para la gráfica de distribución por transporte
+    val kmAuto = remember(historial) { historial.filter { it.medioTransporte == "Auto" }.sumOf { it.distanciaKm } }
+    val kmPublico = remember(historial) { historial.filter { it.medioTransporte in listOf("Transporte Público", "Autobús", "Metro") }.sumOf { it.distanciaKm } }
+    val kmVerde = remember(historial) { historial.filter { it.medioTransporte in listOf("Bici", "A pie") }.sumOf { it.distanciaKm } }
+    val kmTotalMovilidad = remember(kmAuto, kmPublico, kmVerde) { (kmAuto + kmPublico + kmVerde).coerceAtLeast(0.001) }
 
     val pctAuto = (kmAuto / kmTotalMovilidad).toFloat()
     val pctPublico = (kmPublico / kmTotalMovilidad).toFloat()

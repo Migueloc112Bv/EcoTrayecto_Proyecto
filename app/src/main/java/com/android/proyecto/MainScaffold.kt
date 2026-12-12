@@ -29,6 +29,7 @@ fun MainScaffold(
         BottomNavItem.Inicio,
         BottomNavItem.Historial,
         BottomNavItem.Retos,
+        BottomNavItem.Ranking,
         BottomNavItem.Perfil
     )
 
@@ -75,6 +76,7 @@ fun MainScaffold(
         val historialViewModel: HistorialViewModel = viewModel(factory = factory)
         val authViewModel: AuthViewModel = viewModel(factory = factory)
         val gamificacionViewModel: GamificacionViewModel = viewModel(factory = factory)
+        val rankingViewModel: com.android.proyecto.viewmodels.RankingViewModel = viewModel(factory = factory)
 
         NavHost(
             navController = bottomNavController,
@@ -93,6 +95,9 @@ fun MainScaffold(
             }
             composable(BottomNavItem.Retos.route) {
                 RetosScreen(viewModel = gamificacionViewModel)
+            }
+            composable(BottomNavItem.Ranking.route) {
+                RankingScreen(viewModel = rankingViewModel)
             }
             composable(BottomNavItem.Perfil.route) {
                 PerfilScreen(

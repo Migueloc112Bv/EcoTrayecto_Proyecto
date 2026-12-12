@@ -8,7 +8,7 @@ data class ViajeEntity(
     @PrimaryKey(autoGenerate = true)
     val id: Int = 0,
     val userId: String, // ID del usuario autenticado en Firebase
-    val medioTransporte: String, // ej. "Auto", "Autobús", "Metro", "Bici"
+    val medioTransporte: String, // ej. "Auto", "Transporte Público", "Bici", "A pie"
     val distanciaKm: Double,
     val tiempoEstimadoMin: Int,
     val emisionesCO2Kg: Double,

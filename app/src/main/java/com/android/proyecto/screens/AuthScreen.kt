@@ -1,5 +1,7 @@
 package com.android.proyecto.screens
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -31,6 +33,11 @@ fun AuthScreen(
     var password by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
 
+    var mostrarDialogoRecuperar by remember { mutableStateOf(false) }
+    var emailRecuperacion by remember { mutableStateOf("") }
+    var mensajeRecuperacion by remember { mutableStateOf<String?>(null) }
+    var esErrorRecuperacion by remember { mutableStateOf(false) }
+
     // Observar el estado que emite el ViewModel
     val authState by viewModel.authState.collectAsState()
 
@@ -44,6 +51,8 @@ fun AuthScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .imePadding()
+            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -106,7 +115,21 @@ fun AuthScreen(
             }
         )
 
-        Spacer(modifier = Modifier.height(24.dp))
+        Spacer(modifier = Modifier.height(8.dp))
+
+        // Botón ¿Olvidaste tu contraseña? (RF3)
+        TextButton(
+            onClick = {
+                emailRecuperacion = if (identifier.contains("@")) identifier.trim() else ""
+                mensajeRecuperacion = null
+                mostrarDialogoRecuperar = true
+            },
+            modifier = Modifier.align(Alignment.End)
+        ) {
+            Text("¿Olvidaste tu contraseña?")
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
 
         // Manejo de Estados Visibles (Error o Loading)
         when (authState) {
@@ -155,5 +178,51 @@ fun AuthScreen(
         ) {
             Text("Crear Nuevo Perfil")
         }
+    }
+
+    // Diálogo de Restablecer Contraseña (RF3)
+    if (mostrarDialogoRecuperar) {
+        AlertDialog(
+            onDismissRequest = { mostrarDialogoRecuperar = false },
+            title = { Text("Restablecer Contraseña") },
+            text = {
+                Column {
+                    Text("Ingresa tu correo electrónico registrado para enviarte un enlace de recuperación de contraseña:")
+                    Spacer(modifier = Modifier.height(12.dp))
+                    OutlinedTextField(
+                        value = emailRecuperacion,
+                        onValueChange = { emailRecuperacion = it },
+                        label = { Text("Correo Electrónico") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (mensajeRecuperacion != null) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = mensajeRecuperacion!!,
+                            color = if (esErrorRecuperacion) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.restablecerContrasena(emailRecuperacion) { exito, msg ->
+                        esErrorRecuperacion = !exito
+                        mensajeRecuperacion = msg
+                    }
+                }) {
+                    Text("Enviar Enlace")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { mostrarDialogoRecuperar = false }) {
+                    Text("Cancelar")
+                }
+            }
+        )
     }
 }

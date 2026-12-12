@@ -56,8 +56,7 @@ class PerfilViewModel(
         val vehiculo = _vehiculoPrincipal.value
         return when {
             vehiculo.contains("Bicicleta", ignoreCase = true) || vehiculo.contains("Patín", ignoreCase = true) -> "Bici"
-            vehiculo.contains("Metro", ignoreCase = true) -> "Metro"
-            vehiculo.contains("Público", ignoreCase = true) || vehiculo.contains("Autobús", ignoreCase = true) -> "Autobús"
+            vehiculo.contains("Público", ignoreCase = true) || vehiculo.contains("Metro", ignoreCase = true) || vehiculo.contains("Autobús", ignoreCase = true) -> "Transporte Público"
             vehiculo.contains("A pie", ignoreCase = true) || vehiculo.contains("Caminar", ignoreCase = true) -> "A pie"
             else -> "Auto"
         }
@@ -90,6 +89,11 @@ class PerfilViewModel(
         _alertaMetaCO2.value = activado
     }
 
+    fun guardarUltimaSincronizacion(fecha: String) {
+        prefs.edit().putString("ultima_sincronizacion", fecha).apply()
+        _ultimaSincronizacion.value = fecha
+    }
+
     fun sincronizarNubeManual(
         viajeDao: ViajeDao,
         onResultado: (Boolean, String) -> Unit
@@ -98,10 +102,27 @@ class PerfilViewModel(
         viewModelScope.launch {
             val descargados = firebaseSyncRepository.descargarViajesRemotos(userId, viajeDao)
             val fechaActual = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault()).format(Date())
-            prefs.edit().putString("ultima_sincronizacion", fechaActual).apply()
-            _ultimaSincronizacion.value = fechaActual
+            guardarUltimaSincronizacion(fechaActual)
 
             onResultado(true, "Respaldo sincronizado en Firestore ($descargados datos remotos actualizados)")
+        }
+    }
+
+    fun actualizarNombreUsuario(nuevoNombre: String, onResultado: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            when (val res = authRepository.actualizarNombreUsuario(nuevoNombre)) {
+                is com.android.proyecto.repository.AuthResult.Success -> onResultado(true, "Nombre actualizado con éxito.")
+                is com.android.proyecto.repository.AuthResult.Error -> onResultado(false, res.exception.message ?: "Error al actualizar el nombre.")
+            }
+        }
+    }
+
+    fun eliminarCuentaDefinitiva(contrasena: String, onResultado: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            when (val res = authRepository.eliminarCuentaDefinitiva(contrasena)) {
+                is com.android.proyecto.repository.AuthResult.Success -> onResultado(true, "Cuenta eliminada definitivamente.")
+                is com.android.proyecto.repository.AuthResult.Error -> onResultado(false, res.exception.message ?: "Error al eliminar la cuenta.")
+            }
         }
     }
 }

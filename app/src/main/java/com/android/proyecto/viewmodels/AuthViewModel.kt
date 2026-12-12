@@ -66,4 +66,34 @@ class AuthViewModel(private val repository: AuthRepository = AuthRepository()) :
         repository.cerrarSesion()
         _authState.value = AuthState.Idle
     }
+
+    fun restablecerContrasena(email: String, onResultado: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            when (val res = repository.restablecerContrasena(email)) {
+                is AuthResult.Success -> onResultado(true, "Se ha enviado un correo con las instrucciones para restablecer tu contraseña.")
+                is AuthResult.Error -> onResultado(false, res.exception.message ?: "Error al enviar correo de recuperación")
+            }
+        }
+    }
+
+    fun actualizarNombreUsuario(nuevoNombre: String, onResultado: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            when (val res = repository.actualizarNombreUsuario(nuevoNombre)) {
+                is AuthResult.Success -> onResultado(true, "Nombre de usuario actualizado con éxito")
+                is AuthResult.Error -> onResultado(false, res.exception.message ?: "Error al actualizar nombre")
+            }
+        }
+    }
+
+    fun eliminarCuentaDefinitiva(contrasena: String, onResultado: (Boolean, String) -> Unit) {
+        viewModelScope.launch {
+            when (val res = repository.eliminarCuentaDefinitiva(contrasena)) {
+                is AuthResult.Success -> {
+                    _authState.value = AuthState.Idle
+                    onResultado(true, "Tu cuenta ha sido eliminada definitivamente.")
+                }
+                is AuthResult.Error -> onResultado(false, res.exception.message ?: "Error al eliminar la cuenta")
+            }
+        }
+    }
 }

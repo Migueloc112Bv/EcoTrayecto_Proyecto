@@ -2,6 +2,7 @@ package com.android.proyecto
 
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Star
@@ -12,6 +13,7 @@ sealed class BottomNavItem(var title: String, var icon: ImageVector, var route: 
     object Inicio : BottomNavItem("Inicio", Icons.Default.Home, "inicio")
     object Historial : BottomNavItem("Historial", Icons.Default.DateRange, "historial")
     object Retos : BottomNavItem("Retos", Icons.Default.Star, "retos")
+    object Ranking : BottomNavItem("Ranking", Icons.Default.EmojiEvents, "ranking")
     object Perfil : BottomNavItem("Perfil", Icons.Default.Person, "perfil")
 }
 

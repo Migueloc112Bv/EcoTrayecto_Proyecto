@@ -29,4 +29,12 @@ interface ViajeDao {
     // Obtener la suma total de emisiones de un usuario
     @Query("SELECT SUM(emisionesCO2Kg) FROM viajes WHERE userId = :userId")
     fun obtenerEmisionesTotales(userId: String): Flow<Double?>
+
+    // Contar número de viajes registrados hoy por el usuario (RF8)
+    @Query("SELECT COUNT(*) FROM viajes WHERE userId = :userId AND fechaRegistro >= :inicioDiaMs")
+    suspend fun contarViajesDelDia(userId: String, inicioDiaMs: Long): Int
+
+    // Actualizar datos de un viaje existente (RF11)
+    @androidx.room.Update
+    suspend fun actualizarViaje(viaje: ViajeEntity)
 }

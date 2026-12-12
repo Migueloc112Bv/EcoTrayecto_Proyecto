@@ -13,7 +13,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class HistorialViewModel(
-    private val viajeDao: ViajeDao,
+    val viajeDao: ViajeDao,
     private val authRepository: AuthRepository = AuthRepository()
 ) : ViewModel() {
 
@@ -27,6 +27,66 @@ class HistorialViewModel(
             initialValue = emptyList()
         )
 
+    private val _filtroPeriodo = kotlinx.coroutines.flow.MutableStateFlow("TODOS")
+    val filtroPeriodo: StateFlow<String> = _filtroPeriodo
+
+    private val _filtroTransporte = kotlinx.coroutines.flow.MutableStateFlow("TODOS")
+    val filtroTransporte: StateFlow<String> = _filtroTransporte
+
+    val historialViajesFiltrado: StateFlow<List<ViajeEntity>> = kotlinx.coroutines.flow.combine(
+        historialViajes,
+        _filtroPeriodo,
+        _filtroTransporte
+    ) { viajes, periodo, transporte ->
+        val ahora = System.currentTimeMillis()
+        val sieteDiasMs = 7 * 24 * 60 * 60 * 1000L
+        val treintaDiasMs = 30L * 24 * 60 * 60 * 1000L
+
+        viajes.filter { viaje ->
+            val cumplePeriodo = when (periodo) {
+                "SEMANA" -> (ahora - viaje.fechaRegistro) <= sieteDiasMs
+                "MES" -> (ahora - viaje.fechaRegistro) <= treintaDiasMs
+                else -> true
+            }
+            val cumpleTransporte = when (transporte) {
+                "TODOS" -> true
+                else -> viaje.medioTransporte.equals(transporte, ignoreCase = true) ||
+                        (transporte == "Transporte Público" && (viaje.medioTransporte == "Metro" || viaje.medioTransporte == "Autobús"))
+            }
+            cumplePeriodo && cumpleTransporte
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    fun cambiarFiltroPeriodo(periodo: String) {
+        _filtroPeriodo.value = periodo
+    }
+
+    fun cambiarFiltroTransporte(transporte: String) {
+        _filtroTransporte.value = transporte
+    }
+
+    fun actualizarViaje(viaje: ViajeEntity, nuevaDistanciaKm: Double, nuevoTiempoMin: Int) {
+        if (nuevaDistanciaKm <= 0 || nuevoTiempoMin <= 0) return
+        val factor = when (viaje.medioTransporte) {
+            "Auto" -> 0.192
+            "Transporte Público", "Metro", "Autobús" -> 0.048
+            else -> 0.0
+        }
+        val nuevasEmisiones = nuevaDistanciaKm * factor
+        val viajeActualizado = viaje.copy(
+            distanciaKm = nuevaDistanciaKm,
+            tiempoEstimadoMin = nuevoTiempoMin,
+            emisionesCO2Kg = nuevasEmisiones
+        )
+        viewModelScope.launch {
+            viajeDao.actualizarViaje(viajeActualizado)
+        }
+    }
+
     // Flujo que contiene la suma total de emisiones
     val emisionesTotales: StateFlow<Double> = viajeDao.obtenerEmisionesTotales(userId)
         .map { it ?: 0.0 }
@@ -36,18 +96,18 @@ class HistorialViewModel(
             initialValue = 0.0
         )
 
-    val usuarioNombre: StateFlow<String> = flow {
-        val u = authRepository.obtenerUsuarioActual()
-        val nombre = u?.nombreUsuario?.takeIf { it.isNotBlank() }
-            ?: authRepository.currentUser?.displayName?.takeIf { it.isNotBlank() }
-            ?: authRepository.currentUser?.email?.substringBefore("@")
-            ?: "Usuario"
-        emit(nombre)
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
-        initialValue = "Usuario"
-    )
+    val usuarioNombre: StateFlow<String> = authRepository.obtenerUsuarioActualFlow()
+        .map { usuario ->
+            usuario?.nombreUsuario?.takeIf { it.isNotBlank() }
+                ?: authRepository.currentUser?.displayName?.takeIf { it.isNotBlank() }
+                ?: authRepository.currentUser?.email?.substringBefore("@")
+                ?: "Usuario"
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = "Usuario"
+        )
 
     val usuarioEmailFlow: StateFlow<String> = flow {
         val u = authRepository.obtenerUsuarioActual()

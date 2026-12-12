@@ -73,8 +73,8 @@ class GamificacionViewModel(
                     id = "${userId}_reto_transporte",
                     userId = userId,
                     titulo = "Semana Sostenible",
-                    descripcion = "Usa transporte público o metro por 15 km.",
-                    tipoMedio = "Metro",
+                    descripcion = "Usa transporte público por 15 km.",
+                    tipoMedio = "Transporte Público",
                     meta = 15.0,
                     puntosRecompensa = 100
                 ),
@@ -118,10 +118,10 @@ class GamificacionViewModel(
                     id = "transporte_publico",
                     userId = userId,
                     nombre = "Usuario Público",
-                    descripcion = "Completa al menos 10 km usando transporte público (Autobús o Metro).",
+                    descripcion = "Completa al menos 10 km usando transporte público.",
                     iconoNombre = "Subway",
                     puntosOtorgados = 80,
-                    criterioTipo = "KM_METRO_BUS",
+                    criterioTipo = "KM_TRANSPORTE_PUBLICO",
                     criterioValor = 10.0
                 ),
                 InsigniaEntity(
@@ -221,14 +221,14 @@ class GamificacionViewModel(
         // Puntos por medio ecológico
         when (viaje.medioTransporte) {
             "Bici", "A pie" -> puntosGanados += (viaje.distanciaKm * 10).toInt()
-            "Metro", "Autobús" -> puntosGanados += (viaje.distanciaKm * 5).toInt()
+            "Transporte Público", "Metro", "Autobús" -> puntosGanados += (viaje.distanciaKm * 5).toInt()
             "Auto" -> if (viaje.distanciaKm > 15) puntosGanados -= 10
         }
 
         // Evaluar retos semanales activos
         val retosActivos = gamificacionDao.obtenerRetosActivosDirecto(userId)
         retosActivos.forEach { reto ->
-            if (reto.tipoMedio == viaje.medioTransporte || reto.tipoMedio == "Cualquiera") {
+            if (reto.tipoMedio == viaje.medioTransporte || (reto.tipoMedio == "Transporte Público" && (viaje.medioTransporte == "Metro" || viaje.medioTransporte == "Autobús")) || reto.tipoMedio == "Cualquiera") {
                 val nuevoProgreso = reto.progresoActual + viaje.distanciaKm
                 val completado = nuevoProgreso >= reto.meta
 
@@ -254,7 +254,7 @@ class GamificacionViewModel(
                 val cumplir = when (insignia.criterioTipo) {
                     "PRIMER_VIAJE" -> true
                     "CERO_EMISIONES" -> (viaje.medioTransporte == "Bici" || viaje.medioTransporte == "A pie") && viaje.distanciaKm >= insignia.criterioValor
-                    "KM_METRO_BUS" -> (viaje.medioTransporte == "Metro" || viaje.medioTransporte == "Autobús") && viaje.distanciaKm >= insignia.criterioValor
+                    "KM_TRANSPORTE_PUBLICO", "KM_METRO_BUS" -> (viaje.medioTransporte == "Transporte Público" || viaje.medioTransporte == "Metro" || viaje.medioTransporte == "Autobús") && viaje.distanciaKm >= insignia.criterioValor
                     "KM_BICI" -> viaje.medioTransporte == "Bici" && viaje.distanciaKm >= insignia.criterioValor
                     "XP_TOTAL" -> (estadoActual.puntosXP + puntosGanados) >= insignia.criterioValor
                     else -> false

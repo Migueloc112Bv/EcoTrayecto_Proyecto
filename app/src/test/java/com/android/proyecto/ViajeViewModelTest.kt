@@ -17,6 +17,8 @@ class FakeViajeDao : ViajeDao {
     override suspend fun borrarTodoElHistorialPorUsuario(userId: String) {}
     override fun obtenerViajesPorUsuario(userId: String): Flow<List<ViajeEntity>> = flowOf(emptyList())
     override fun obtenerEmisionesTotales(userId: String): Flow<Double?> = flowOf(0.0)
+    override suspend fun contarViajesDelDia(userId: String, inicioDiaMs: Long): Int = 0
+    override suspend fun actualizarViaje(viaje: ViajeEntity) {}
 }
 
 class ViajeViewModelTest {

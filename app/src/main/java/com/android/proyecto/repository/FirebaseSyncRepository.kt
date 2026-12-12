@@ -28,6 +28,48 @@ class FirebaseSyncRepository(
     }
 
     /**
+     * Descarga el perfil de usuario desde Cloud Firestore por su userId
+     */
+    suspend fun obtenerPerfilRemoto(userId: String): UsuarioEntity? {
+        val db = firestore ?: return null
+        return try {
+            val doc = db.collection("usuarios").document(userId).get().await()
+            if (doc.exists()) {
+                val email = doc.getString("email") ?: return null
+                val nombreUsuario = doc.getString("nombreUsuario") ?: email.substringBefore("@")
+                val fechaRegistro = doc.getLong("fechaRegistro") ?: System.currentTimeMillis()
+                UsuarioEntity(
+                    userId = userId,
+                    email = email,
+                    nombreUsuario = nombreUsuario,
+                    passwordHash = "",
+                    fechaRegistro = fechaRegistro
+                )
+            } else {
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
+     * Busca el correo electrónico asociado a un nombre de usuario en Firestore
+     */
+    suspend fun obtenerEmailPorNombreUsuarioRemoto(nombreUsuario: String): String? {
+        val db = firestore ?: return null
+        return try {
+            val snapshot = db.collection("usuarios")
+                .whereEqualTo("nombreUsuario", nombreUsuario)
+                .get()
+                .await()
+            snapshot.documents.firstOrNull()?.getString("email")
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /**
      * Sube un viaje recién registrado a Cloud Firestore
      */
     suspend fun subirViaje(viaje: ViajeEntity): Boolean {
@@ -150,4 +192,123 @@ class FirebaseSyncRepository(
             false
         }
     }
+
+    /**
+     * Consulta el ranking global de usuarios desde Cloud Firestore (RF15)
+     */
+    suspend fun obtenerRankingGlobalRemoto(
+        localUserId: String? = null,
+        localNombre: String? = null,
+        localXP: Int = 0,
+        localNivel: Int = 1,
+        localMascota: String = "Planty"
+    ): List<RankingUsuarioItem> {
+        val db = firestore
+        val listaRanking = mutableListOf<RankingUsuarioItem>()
+
+        if (db != null) {
+            try {
+                // 1. Obtener todos los perfiles de usuario registrados
+                val usuariosSnapshot = try {
+                    db.collection("usuarios").get().await()
+                } catch (_: Exception) {
+                    null
+                }
+
+                // 2. Obtener todos los datos de gamificación registrados
+                val gamSnapshot = try {
+                    db.collection("usuario_gamificacion").get().await()
+                } catch (_: Exception) {
+                    null
+                }
+
+                val userProfiles = mutableMapOf<String, String>()
+                if (usuariosSnapshot != null && !usuariosSnapshot.isEmpty) {
+                    for (doc in usuariosSnapshot.documents) {
+                        val uid = doc.getString("userId") ?: doc.id
+                        val email = doc.getString("email") ?: ""
+                        val nombre = doc.getString("nombreUsuario")?.takeIf { it.isNotBlank() }
+                            ?: email.substringBefore("@").takeIf { it.isNotBlank() }
+                            ?: if (uid == localUserId) (localNombre ?: "Tú") else "Usuario"
+                        userProfiles[uid] = nombre
+                    }
+                }
+
+                val gamDataMap = mutableMapOf<String, Triple<Int, Int, String>>()
+                if (gamSnapshot != null && !gamSnapshot.isEmpty) {
+                    for (doc in gamSnapshot.documents) {
+                        val uid = doc.getString("userId") ?: doc.id
+                        val puntos = doc.getLong("puntosXP")?.toInt() ?: 0
+                        val nivel = doc.getLong("nivel")?.toInt() ?: 1
+                        val mascota = doc.getString("nombreMascota") ?: "Planty"
+                        gamDataMap[uid] = Triple(puntos, nivel, mascota)
+                    }
+                }
+
+                // Unir todos los IDs de usuarios conocidos en Firestore
+                val allUserIds = (userProfiles.keys + gamDataMap.keys).toSet()
+
+                for (uid in allUserIds) {
+                    val nombre = userProfiles[uid] ?: if (uid == localUserId) (localNombre ?: "Tú") else "Usuario"
+                    val (gamPuntos, gamNivel, gamMascota) = gamDataMap[uid] ?: Triple(0, 1, "Planty")
+
+                    var puntos = gamPuntos
+                    var nivel = gamNivel
+                    var mascota = gamMascota
+
+                    if (uid == localUserId) {
+                        puntos = maxOf(puntos, localXP)
+                        nivel = maxOf(nivel, localNivel)
+                        if (mascota.isBlank() || mascota == "Planty") mascota = localMascota
+                    }
+
+                    listaRanking.add(
+                        RankingUsuarioItem(
+                            posicion = 0,
+                            userId = uid,
+                            nombreUsuario = nombre,
+                            nombreMascota = mascota,
+                            nivelMascota = nivel,
+                            puntosXP = puntos,
+                            co2EvitadoKg = puntos * 0.15
+                        )
+                    )
+                }
+            } catch (_: Exception) {}
+        }
+
+        // 3. Si encontramos usuarios reales en la nube, los ordenamos por XP y asignamos las posiciones reales
+        if (listaRanking.isNotEmpty()) {
+            return listaRanking
+                .distinctBy { it.userId }
+                .sortedByDescending { it.puntosXP }
+                .mapIndexed { index, item -> item.copy(posicion = index + 1) }
+        }
+
+        // Si no hay conexión o no hay datos, mostrar lista de demostración de respaldo
+        val uid = localUserId ?: "usuario_actual"
+        val miNombre = localNombre ?: "Tú (Usuario)"
+
+        val demoList = listOf(
+            RankingUsuarioItem(1, "u1", "Sofía Mendoza", "Verdecito", 4, 1420, 213.0),
+            RankingUsuarioItem(2, "u2", "Carlos Ruiz", "Planty Pro", 4, 1180, 177.0),
+            RankingUsuarioItem(3, uid, "$miNombre ⭐", localMascota, localNivel, localXP, localXP * 0.15),
+            RankingUsuarioItem(4, "u3", "Ana Guerrero", "Brotecito", 3, 620, 93.0),
+            RankingUsuarioItem(5, "u4", "David López", "Semillita", 2, 340, 51.0),
+            RankingUsuarioItem(6, "u5", "Mariana Torres", "EcoPlant", 2, 210, 31.5)
+        )
+
+        return demoList.sortedByDescending { it.puntosXP }
+            .mapIndexed { i, item -> item.copy(posicion = i + 1) }
+    }
 }
+
+data class RankingUsuarioItem(
+    val posicion: Int = 0,
+    val userId: String,
+    val nombreUsuario: String,
+    val nombreMascota: String,
+    val nivelMascota: Int,
+    val puntosXP: Int,
+    val co2EvitadoKg: Double = 0.0
+)

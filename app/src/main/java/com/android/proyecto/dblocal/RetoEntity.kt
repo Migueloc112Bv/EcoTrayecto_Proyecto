@@ -10,7 +10,7 @@ data class RetoEntity(
     val userId: String,
     val titulo: String,
     val descripcion: String,
-    val tipoMedio: String, // "Bici", "Metro", "Autobús", "A pie", "Cualquiera"
+    val tipoMedio: String, // "Bici", "Transporte Público", "A pie", "Auto", "Cualquiera"
     val meta: Double, // Meta en km o número de viajes
     val progresoActual: Double = 0.0,
     val puntosRecompensa: Int = 100,
